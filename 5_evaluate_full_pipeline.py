@@ -480,3 +480,68 @@ for i in range(n):
 
 plt.tight_layout(pad=2)
 # %%
+### Visualize the asteroid phase space
+# to see where the asteroids we're testing are relative to families and the background distribution
+fig, axs = plt.subplots(2, 1, figsize=(8,8))
+
+axs[0].scatter(
+    df_merged_elements['a'][df_merged_elements['test_set'] == 1][::10],
+    df_merged_elements['prope'][df_merged_elements['test_set'] == 1][::10],
+    s=8,
+    alpha=0.02,
+)
+
+# axs[0].set_xlabel("Proper Semi-major axis (AU)")
+axs[0].set_ylabel("Proper Eccentricity")
+
+axs[1].scatter(
+    df_merged_elements['a'][df_merged_elements['test_set'] == 1][::10],
+    df_merged_elements['propsini'][df_merged_elements['test_set'] == 1][::10],
+    s=8,
+    alpha=0.02,
+)
+
+axs[1].set_xlabel("Proper Semi-major axis (AU)")
+axs[1].set_ylabel("Proper Inclination")
+
+for i, (family_id, dat) in enumerate(family_data.items()):
+	axs[0].scatter(dat["a"], dat["e"], s=0.1, color='black', label="family" if i == 0 else None)
+	axs[1].scatter(dat["a"], dat["sini"], s=0.1, color='black')
+
+axs[0].scatter(
+	merged_df[results_df['true_family'] != '']['a'],
+	merged_df[results_df['true_family'] != '']['pred_e'],
+	color='green',
+	s=2,
+	label='test in family'
+)
+
+axs[0].scatter(
+	merged_df[results_df['true_family'] == '']['a'],
+	merged_df[results_df['true_family'] == '']['pred_e'],
+	color='red',
+	s=2,
+	label='test not in family'
+)
+
+axs[1].scatter(
+	merged_df[results_df['true_family'] != '']['a'],
+	merged_df[results_df['true_family'] != '']['pred_sini'],
+	color='green',
+	s=2,
+)
+
+axs[1].scatter(
+	merged_df[results_df['true_family'] == '']['a'],
+	merged_df[results_df['true_family'] == '']['pred_sini'],
+	color='red',
+	s=2,
+)
+
+lgnd = axs[0].legend()
+for handle in lgnd.legend_handles:
+    handle.set_sizes([20])
+
+plt.tight_layout()
+plt.show()
+# %%
