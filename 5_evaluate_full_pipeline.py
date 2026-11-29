@@ -2,13 +2,8 @@
 import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
-from astroquery.jplsbdb import SBDB
 from pathlib import Path
-import glob
-import io
-import warnings
 import rebound as rb
-import celmech as cm
 import assist
 import xgboost as xgb
 from sklearn.neighbors import NearestNeighbors
@@ -18,7 +13,6 @@ from utils import ecliptic_to_icrf, icrf_to_ecliptic, ecliptic_xyz_to_elements, 
 
 from tqdm import tqdm
 
-from celmech.nbody_simulation_utilities import get_simarchive_integration_results
 import assist
 # %%
 # Load epehemeris files for ASSIST
@@ -28,7 +22,7 @@ def read_family_file(file_path):
 		return pd.read_csv(
 			file_path,
 			header=None,
-			names=['propa', 'prope', 'propsini', 'g', 's', 'H', 'NumOpps', 'PackedName', 'UnpackedName']
+			names=['a', 'prope', 'propsini', 'g', 's', 'H', 'NumOpps', 'PackedName', 'UnpackedName']
 		)
 
 def query_asteroids_at_epoch(des, epoch):
@@ -116,75 +110,6 @@ def integrate_asterods_to_nesvorny_epoch(df_e, epoch):
 							'Incl.': inc_list, 
 							'Node': Omega_list, 
 							'Peri.': omega_list})
-	return merged_df
-
-def calculate_proper_a(merged_df, conver = 58.132440867049, epoch = 2460200.5):
-	# Estimate the proper semi-major axis for family classification of the selected asteroids
-
-	sun = sun_sim.particles[0]
-	def propa_calc(row):
-		# Convert Nesvorny orbital elements into xyz, vxyz
-		sim = rb.Simulation()
-		ps = sim.particles
-		sim.add(primary=sun, 
-			a=row['a'], 
-			e=row['e'], 
-			inc=row['Incl.'], 
-			Omega=row['Node'], 
-			omega=row['Peri.'])
-		p = sim.particles[-1]
-		p = ecliptic_to_icrf(sim.particles[-1])
-		p.vxyz = np.array(p.vxyz) / UNIT_CONVER
-
-		# ASSIST integration
-		Nout = int(1e3*np.pi)
-		sim = rb.Simulation()
-		ex = assist.Extras(sim, ephem)
-		sim.t = epoch - ephem.jd_ref
-		sim.ri_ias15.adaptive_mode = 2
-		
-		# We are doing the unit conversion ourself (using the conver variable)
-		with warnings.catch_warnings():
-			warnings.filterwarnings(
-				"ignore",
-				message=r"Particle added is from a simulation that uses different units\.",
-				category=RuntimeWarning,
-			)
-			sim.add(p)
-		
-		p = icrf_to_ecliptic(p)
-		times = np.linspace(sim.t, 3e5 + sim.t, Nout)
-		a = np.zeros(Nout)
-
-		# Get the solar ephemeris for Sun's position at different times
-		def sun_state_at_time(t):
-			sun = ephem.get_particle("sun", t)
-			sun = icrf_to_ecliptic(sun)
-			return np.array([
-				sun.x, sun.y, sun.z,
-				sun.vx * UNIT_CONVER, sun.vy * UNIT_CONVER, sun.vz * UNIT_CONVER
-			])
-
-		sun_states = np.array([sun_state_at_time(t) for t in times])
-		
-		for i, time in enumerate(times):
-			sim.integrate(time)
-			p = sim.particles[-1]
-			p = icrf_to_ecliptic(p)
-			p.vxyz = np.array(p.vxyz) * conver
-			sx, sy, sz, svx, svy, svz = sun_states[i]
-			sun_now = rb.Particle(x=sx, y=sy, z=sz,
-								vx=svx, vy=svy, vz=svz, m=1.0)
-			orbit = ecliptic_xyz_to_elements(p, sun_now)
-			p.vxyz = np.array(p.vxyz) / conver
-			p = ecliptic_to_icrf(p)
-			a[i] = orbit.a
-
-		des = row["Des'n"]
-
-		return np.mean(a)
-
-	merged_df["propa"] = merged_df.apply(propa_calc, axis=1)
 	return merged_df
 
 def predict_linear_elements(merged_df):
@@ -312,53 +237,40 @@ def calculate_d(a_p, delta_a_p, delta_e_p, delta_sin_i_p):
 	d = (numerator / denominator) * np.sqrt(inside_sqrt)
 	return d
 
-def prep_family_data():
-	df_d = pd.read_csv("data/d_cutoff_80_percent.csv")
-
-	# "d Nesvorny" is the d threshold from the Nesvorny paper
-	# "d(80% Precision)" is the d threshold that achieves 80% precision
-	# "d(80% Percent)" is the d threshold that achieves 80% percent detected
-	desired_d = "d(80% Percent)"
-	# desired_d = "d(Last 80% Precision)"
-
-
+def prep_family_data(df_d, df_merged_elements, desired_d = "d(80% Percent)"):
 	filenames = list(Path('data/family_tables').glob('*.csv'))
 
-	family_file_map = {
-		f.stem.split("_")[1]: f
-		for f in filenames
-	}
-	# handle both families with the number 0
-	del family_file_map['0']
-	family_file_map['inner_0'] = Path('data/family_tables/inner_0_2012pm61_fam3.csv')
-	family_file_map['middle_0'] = Path('data/family_tables/middle_0_2006qx49_fam3.csv')
+	family_file_map = { f.stem: f for f in filenames }
 
 	family_name_map = (
-		df_d.assign(Number=df_d["Number"].astype(str))
+		df_d.assign(Number=df_d["File Name"].astype(str))
 			.set_index("Number")["Family Name"]
 			.to_dict()
 	)
 
 	# turn df_d into a dictionary so we can more easily lookup thresholds
 	d_cutoff_map = (
-		df_d.assign(Number=df_d["Number"].astype(str))
+		df_d.assign(Number=df_d["File Name"].astype(str))
 			.set_index("Number")[desired_d] # use the desired d value selected in the cell above
 			.to_dict()
 	)
 
-	df_nesvorny = pd.read_csv("data/nesvorny_catalog_dataset.csv", dtype={"Des'n": 'str'})
-	df_lookup = df_nesvorny[["Des'n", "propa", "prope", "propsini"]].copy()
-	# remove the asteroids we're evaluating from the comparison list
-	df_lookup = df_lookup[~df_lookup["Des'n"].isin(des)]
+	df_lookup = df_merged_elements[["Des'n", "a", "prope", "propsini", "test_set"]].copy()
 
 	# gather all data for each family
 	family_data = {}
-	for family_number, file_path in family_file_map.items():
-		if family_number not in d_cutoff_map:
+	fam_main_asteroids = []
+	for family_id, file_path in tqdm(family_file_map.items()):
+		if family_id not in d_cutoff_map:
+			print(f"{family_id} not in d_cutoff_map")
 			continue
 
 		df_family = read_family_file(file_path)
 		df_family = df_family[["PackedName"]]
+		
+		main_desn = df_family.iloc[0, 0]
+		ast_f = df_merged_elements[df_merged_elements["Des'n"] == str(main_desn)]
+		fam_main_asteroids.append([family_id, ast_f['a'].values[0], ast_f['prope'].values[0], ast_f['propsini'].values[0]])
 
 		fam = df_family.merge(
 			df_lookup,
@@ -368,109 +280,80 @@ def prep_family_data():
 		)
 
 		if fam.empty:
+			print(f"family {family_id} is empty")
 			continue
 
-		family_data[family_number] = {
-			"a": fam["propa"].to_numpy(float),
+		family_data[family_id] = {
+			"Des'n": fam["Des'n"],
+			"test_set": fam["test_set"].to_numpy(int),
+			"a": fam["a"].to_numpy(float),
 			"e": fam["prope"].to_numpy(float),
 			"sini": fam["propsini"].to_numpy(float),
-			"d_cutoff": d_cutoff_map[family_number],
+			"d_cutoff": d_cutoff_map[family_id],
 		}
 	
-	# Find the distance between each candidate asteroid and every family
-	fam_main_asteroids = []
-
-	for filename in filenames:
-		# Load the family
-		df_family = pd.read_csv(filename, header=None, names=['propa', 'prope', 'propsini', 'g', 's', 'H',
-				'NumOpps', 'PackedName', 'UnpackedName'])
-		family_number = str(filename).split("/")[-1].split(".")[0].split("_")[1]
-
-		# get the designator of the leading asteroid (which we assume is the first)
-		desn = df_family.iloc[0, 7]
-
-		# get the nbody proper elements of the leading asteroid
-		ast_f = df_nesvorny[df_nesvorny["Des'n"] == str(desn)]
-		fam_main_asteroids.append([family_number, ast_f['propa'].values[0], ast_f['prope'].values[0], ast_f['propsini'].values[0]])
-
-	family_data_df = pd.DataFrame(fam_main_asteroids, columns=["family_number", "propa", "prope", "propsini"])
+	# Setup a KNN to find the distance between each candidate asteroid and every family
+	main_family_data_df = pd.DataFrame(fam_main_asteroids, columns=["family_id", "a", "prope", "propsini"])
 	family_data_knn=NearestNeighbors(n_neighbors=5,
 						algorithm='auto',
-						metric=lambda a,b: calculate_d((a[0]+b[0])/2, a[0]-b[0], a[1]-b[1], a[2]-b[2]) # 0: propa, 1: prope, 2: propsini
+						metric=lambda a,b: calculate_d((a[0]+b[0])/2, a[0]-b[0], a[1]-b[1], a[2]-b[2]) # 0: a, 1: prope, 2: propsini
 	)
-	family_data_knn.fit(family_data_df[["propa", "prope", "propsini"]], family_data_df["family_number"])
+	family_data_knn.fit(main_family_data_df[["a", "prope", "propsini"]], main_family_data_df["family_id"])
 
-	return family_name_map, family_data, family_data_knn, family_data_df
+	return family_name_map, family_data, family_data_knn, main_family_data_df
 # %%
-filenames = list(Path('data/family_tables').glob('*.csv'))
-
-family_file_map = {
-	f.stem.split("_")[1]: f
-	for f in filenames
-}
-# handle both families with the number 0
-del family_file_map['0']
-family_file_map['inner_0'] = Path('data/family_tables/inner_0_2012pm61_fam3.csv')
-family_file_map['middle_0'] = Path('data/family_tables/middle_0_2006qx49_fam3.csv')
-
 df_merged_elements = pd.read_csv("data/merged_elements.csv", dtype={"Des'n": 'str'})
-df_lookup = df_merged_elements[["Des'n", "test_set"]].copy()
-
-# gather all data for each family
-family_data = {}
-for family_number, file_path in family_file_map.items():
-
-	df_family = read_family_file(file_path)
-	df_family = df_family[["PackedName"]]
-
-	fam = df_family.merge(
-		df_lookup,
-		left_on="PackedName",
-		right_on="Des'n",
-		how="inner"
-	)
-
-	if fam.empty:
-		print("skipped:", file_path)
-		continue
-
-	family_data[family_number] = fam["Des'n"][fam["test_set"] == 1]
-
+df_d = pd.read_csv("data/d_cutoff_80_percent.csv", index_col=0)
+family_name_map, family_data, family_data_knn, main_family_data_df = prep_family_data(df_d, df_merged_elements)
 # %%
 true_families = []
 des = []
+
+all_family_des = []
+
 # pick one random asteroid from the test set in each family
-for no, desns in family_data.items():
+for family_id, dat in family_data.items():
+	desns = dat["Des'n"]
+	all_family_des.extend(desns)
+
 	# exclude the first memeber of each family, since we use those to pick the top 5
 	desns = desns[1:]
+
 	# ensure there are enough members in the family
-	if len(desns)+1 < 5:
-		print(f"skipped {no}. insufficient members in the test set ({len(desns)+1})")
+	no_in_test_set = df_d[df_d['File Name'] == family_id]["Test family number"].to_list()[0]
+	if no_in_test_set < 5:
+		print(f"skipped {family_id}. insufficient members in the test set ({no_in_test_set})")
 		continue
 	
-	# make sure we pick one which starts with a "K" so it can be looked up in the horizons database
-	desns = desns[desns.str.startswith('K')]
+	# make sure we pick one which starts with a "K" and have length >= 7 so it can be looked up in the horizons database
+	desns = desns[desns.str.startswith('K') & (desns.str.len() == 7)]
 	if len(desns) == 0:
-			print(f"skipped {no}. no asteroids left in family can be queried from the horizons database")
+			print(f"skipped {family_id}. no asteroids left in family can be queried from the horizons database")
 			continue
 
-	true_families.append(no)
+	true_families.append(family_id)
 	des.append(desns.sample(1, random_state=0, ignore_index=True).to_list()[0])
+
+# get all the asterods in the test set, and not assigned to any family according to the prevous cell
+test_asteroid_no_family = df_merged_elements[~df_merged_elements["Des'n"].isin(all_family_des) & df_merged_elements['test_set']==1]["Des'n"]
+# make sure we pick one which starts with a "K" and have length >= 7 so it can be looked up in the horizons database
+test_asteroid_no_family = test_asteroid_no_family[
+	test_asteroid_no_family.str.startswith('K') & (test_asteroid_no_family.str.len() == 7)
+]
+samples = test_asteroid_no_family.sample(len(des), random_state=1, ignore_index=True).to_list()
+
+true_families.extend([""] * len(des))
+des.extend(samples)
 # %%
 epoch = 2460400.5
 df_e = query_asteroids_at_epoch(des, epoch)
 
 merged_df = integrate_asterods_to_nesvorny_epoch(df_e, epoch)
 
-merged_df = calculate_proper_a(merged_df)
-
 merged_df = predict_linear_elements(merged_df)
 
 merged_df = predict_proper_elements(merged_df)
-
-family_name_map, family_data, family_data_knn, family_data_df = prep_family_data()
 # %%
-
 # Now compare each candidate asteroid against all the family members in the top 5 families it is closest to
 # if it is closer than the d threshold of any family, we assume it is in that family
 
@@ -479,71 +362,77 @@ matched_families_all = []
 
 for i,ast in merged_df.iterrows():
 	# get the row in merged_df which corresponds to this candidate (assume there is only 1)
-	ast_a = ast["propa"]
+	ast_desn = ast["Des'n"]
+	ast_a = ast["a"]
 	ast_prope = ast["pred_e"]
 	ast_propsini = ast["pred_sini"]
 
 	# get the 5 closest families from the KNN
-	top5_families_idxs = family_data_knn.kneighbors(
-		[ast[["propa", "pred_e", "pred_sini"]].to_list()],
+	top5_families_dists, top5_families_idxs = family_data_knn.kneighbors(
+		[ast[["a", "pred_e", "pred_sini"]].to_list()],
 		5,
-		return_distance=False
+		return_distance=True
 	)
-	top5_families = family_data_df["family_number"][top5_families_idxs[0]]
+	top5_families = main_family_data_df["family_id"][top5_families_idxs[0]]
 	top5_families_all.append(top5_families.to_list())
 
 
 	matched_families = []
-	# print("\n", ast["Des'n"])
-	for family_number in top5_families:
-
-		if family_number not in family_data:
+	for family_id in top5_families:
+		if family_id not in family_data:
+			print(f"{family_id} is missing from family_data")
 			continue
 
-		fam = family_data[family_number]
+		fam = family_data[family_id]
 
 		da = fam["a"] - ast_a
 		de = fam["e"] - ast_prope
 		dsini = fam["sini"] - ast_propsini
 
-		d = calculate_d(ast_a, da, de, dsini)
-
-		# print(family_number, np.min(d), fam["d_cutoff"])
+		d = calculate_d((ast_a+fam["a"])/2, da, de, dsini)
+		# remove the asteroid currently being evaluated if it exists in the family
+		d = d[~(fam["Des'n"] == ast_desn)]
 
 		if np.min(d) <= fam["d_cutoff"]:
-			matched_families.append(family_number)
+			matched_families.append(family_id)
 
 	matched_families_all.append(matched_families)
 
 results_df = pd.DataFrame({"Des'n": merged_df["Des'n"].tolist(), "matched_families":matched_families_all, "top5_families": top5_families_all})
+results_df["true_family"] = true_families
 results_df
 # %%
-results_df["true_family"] = true_families
 
 n_correct = 0
-n_top_5 = 0
+n_correct_in_family = 0
+n_correct_not_in_family = 0
 for r, ast in results_df.iterrows():
-	if ast['true_family'] in ast['top5_families']:
-		n_top_5 += 1
+	# if the family was matched to multiple, count it as correct
 	if len(ast['matched_families']) > 1:
 		print(f"\nmultiple families matched to asteroids {ast["Des'n"]} ({ast['true_family']})")
 		print([family_name_map[f] for f in ast['matched_families']], ast['matched_families'])
 		if ast['true_family'] in ast['matched_families']:
 			n_correct += 1
+			n_correct_in_family += 1
+	# if the family was matched to the correct one count it as correct
 	if len(ast['matched_families']) == 1 and ast['matched_families'][0] == ast['true_family']:
 		n_correct += 1
+		n_correct_in_family += 1
+	# if it sholdn't have been matched to any, and it wasnt, count it as correct
+	if len(ast['matched_families']) == 0 and ast['true_family'] == '':
+		n_correct += 1
+		n_correct_not_in_family += 1
 
 print()
-print(f"Accuracy (top-5): {n_top_5/len(results_df):.3f}")
-print(f"Accuracy (top-1): {n_correct/len(results_df):.3f}")
+print(f"Accuracy (overall): {n_correct/len(results_df):.3f}")
+print(f"Accuracy (in family): {n_correct_in_family/(len(results_df)/2):.3f}")
+print(f"Accuracy (not in family): {n_correct_not_in_family/(len(results_df)/2):.3f}")
 # %%
 # check the asteroids that were assigned to multiple families
-for i,f in enumerate(['63530', '37981']): # same family
-# for i,f in enumerate(['29880', '5228']): # different families
-# for i,f in enumerate(['4471', '392']): # different families
-    df_family = read_family_file(family_file_map[f])
-    fam_prope = df_family["prope"]
-    fam_propsini = df_family["propsini"]
+# for i,f in enumerate(['highi_63530_2001pg20_fam3', 'pristine_37981_1998hd130_fam3']): # same family
+for i,f in enumerate(['outer_29880_andytran_fam3', 'outer_991_mcdonalda_fam3']): # different families
+    fam_prope = family_data[f]["e"]
+    fam_propsini = family_data[f]["sini"]
     plt.scatter(fam_prope, fam_propsini, s = 50-25*i, label = family_name_map[f])
 plt.legend()
 # %%
@@ -554,14 +443,13 @@ n = 5
 fig, axes = plt.subplots(n, 1, figsize=(10, int(n*5)))
 
 for i in range(n):
-	family_number = results_df.iloc[i]["matched_families"]
+	family_ids = results_df.iloc[i]["matched_families"]
 	### RIGHT PLOT
 	# plot the family we identified the asteroid with
 	axins = axes[i].inset_axes([1.2, 0, 0.7, 0.7])
-	if len(family_number) != 0:
-		df_family = read_family_file(family_file_map[family_number[0]])
-		fam_prope = df_family["prope"]
-		fam_propsini = df_family["propsini"]
+	if len(family_ids) != 0:
+		fam_prope = family_data[family_ids[0]]["e"]
+		fam_propsini = family_data[family_ids[0]]["sini"]
 		axins.scatter(fam_prope, fam_propsini, c = "grey", s = 10, alpha = 0.5, label = "Family members")
 	# plot the candidate asteroid
 	axins.scatter(merged_df.iloc[i]["pred_e"], merged_df.iloc[i]["pred_sini"], c = "black", marker='*', s = 100)
@@ -576,9 +464,8 @@ for i in range(n):
 	# plot all potential families
 	top5_families = results_df.iloc[i]["top5_families"]
 	for f in top5_families:
-		df_family = read_family_file(family_file_map[f])
-		fam_prope = df_family["prope"]
-		fam_propsini = df_family["propsini"]
+		fam_prope = family_data[f]["e"]
+		fam_propsini = family_data[f]["sini"]
 		axes[i].scatter(fam_prope, fam_propsini, s = 10, alpha = 0.3, label = family_name_map[f])
 
 	# plot the asteroid
