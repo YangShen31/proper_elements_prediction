@@ -1,7 +1,7 @@
 import pandas as pd
 import numpy as np
 
-d_values = np.linspace(30, 200, 170)
+d_values = np.linspace(0, 800, 800)
 
 def calculate_d(a_p, delta_a_p, delta_e_p, delta_sin_i_p):
 	numerator = 3e4  # 3 × 10^4 m/s
@@ -22,8 +22,8 @@ def slab_d_calc(family_df_copy, family_pred_df, merged_df, command):
 		columns_bound = {"a": "propa", "e": "prope", "sini": "propsini"}
 		columns = {"a": "propa", "e": "prope", "sini": "propsini"}
 	elif command == "pred":
-		columns_bound = {"a": "propa", "e": "prope", "sini": "propsini"}
-		columns = {"a": "propa", "e": "pred_e", "sini": "pred_sini"}
+		columns_bound = {"a": "a", "e": "prope", "sini": "propsini"}
+		columns = {"a": "a", "e": "pred_e", "sini": "pred_sini"}
 
 	# Add paddding to box increasing it by a factor of the box size or a constant amount
 	# a_adds = (family_df_copy[columns_bound["a"]].max() - family_df_copy[columns_bound["a"]].min())/2
