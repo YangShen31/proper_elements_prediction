@@ -1,4 +1,5 @@
 # %%
+import time
 import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
@@ -58,6 +59,7 @@ def integrate_asterods_to_nesvorny_epoch(df_e, epoch):
 	omega_list = []
 
 	# Calculate osculating elements for all asteroids at the nesvorny epoch
+	total_integration_time = 0
 	for i in range(len(df_e)):
 		ast = df_e.iloc[i]
 
@@ -75,6 +77,7 @@ def integrate_asterods_to_nesvorny_epoch(df_e, epoch):
 		p = ecliptic_to_icrf(p)
 		
 		### Use ASSIST to integrate backwards to Nesvorny epoch ###
+		start_t = time.process_time()
 		# Setup sim
 		sim_a = rb.Simulation()
 		ex = assist.Extras(sim_a, ephem)
@@ -100,8 +103,10 @@ def integrate_asterods_to_nesvorny_epoch(df_e, epoch):
 		inc_list.append(orbit.inc)
 		Omega_list.append(orbit.Omega)
 		omega_list.append(orbit.omega)
+		total_integration_time += time.process_time() - start_t
 
 	assert np.all(np.array(a_list) > 0), "some integrations failed (have hyperbolic orbits)"
+	print(f"Integration Time: {total_integration_time:.2f} sec for {len(df_e)} asteroids. {total_integration_time/len(df_e):.4} sec / asteroid")
 
 	# Extract only the orbital elments we need into a separate dataframe that is used with the ML model
 	merged_df = pd.DataFrame({"Des'n": df_e["Des'n"],
@@ -303,8 +308,8 @@ def prep_family_data(df_d, df_merged_elements, desired_d = "d(80% Percent)"):
 	return family_name_map, family_data, family_data_knn, main_family_data_df
 # %%
 df_merged_elements = pd.read_csv("data/merged_elements.csv", dtype={"Des'n": 'str'})
-df_d = pd.read_csv("data/d_cutoff_80_percent.csv", index_col=0)
-family_name_map, family_data, family_data_knn, main_family_data_df = prep_family_data(df_d, df_merged_elements)
+df_d = pd.read_csv("data/d_cutoff_80_95_percent.csv", index_col=0)
+family_name_map, family_data, family_data_knn, main_family_data_df = prep_family_data(df_d, df_merged_elements, desired_d = "d(95% Percent)")
 # %%
 true_families = []
 des = []
@@ -411,14 +416,19 @@ for r, ast in results_df.iterrows():
 	if len(ast['matched_families']) > 1:
 		print(f"\nmultiple families matched to asteroids {ast["Des'n"]} ({ast['true_family']})")
 		print([family_name_map[f] for f in ast['matched_families']], ast['matched_families'])
-		if ast['true_family'] in ast['matched_families']:
+		# # if any of the families it was matched to was the right one
+		# if ast['true_family'] in ast['matched_families']:
+		# 	n_correct += 1
+		# 	n_correct_in_family += 1
+		# if the closest (first since they are sorted) was the right one
+		if ast['true_family'] == ast['matched_families'][0]:
 			n_correct += 1
 			n_correct_in_family += 1
 	# if the family was matched to the correct one count it as correct
 	if len(ast['matched_families']) == 1 and ast['matched_families'][0] == ast['true_family']:
 		n_correct += 1
 		n_correct_in_family += 1
-	# if it sholdn't have been matched to any, and it wasnt, count it as correct
+	# if it should't have been matched to any, and it wasnt, count it as correct
 	if len(ast['matched_families']) == 0 and ast['true_family'] == '':
 		n_correct += 1
 		n_correct_not_in_family += 1
